@@ -33,10 +33,11 @@
   <div id="root"></div>
 
   <script type="text/babel">
-    const { useState, useEffect, useMemo } = React;
+    const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
     const SUPABASE_URL = 'https://pjwowyoovrjqmdqixdql.supabase.co';
     const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBqd293eW9vdnJqcW1kcWl4ZHFsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ3MDEyNzUsImV4cCI6MjA5MDI3NzI3NX0.7sw9GK6KX_v6ULt_zfERhDV00nibAKMwLa5HeMz7Kls';
+    const REFRESH_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
     const SEED_DATA = [
       { spec_id: 'VL-08', spec_name: 'Patent Litigation Suite', product: 'verdictlegal', gate: 'DONE', status: 'MERGED', judge_score: 4.06, iterate_cycle: 4, pr_number: 33, priority: 0, value: 'HIGH', size: 'XL', blocked_by: null, updated_at: '2026-03-29T10:00:00Z', notes: 'SHIPPED. Pilot: Jayne Piana, Brown Rudnick.' },
@@ -251,25 +252,63 @@
       const [specs, setSpecs] = useState(SEED_DATA);
       const [productFilter, setProductFilter] = useState('all');
       const [isLive, setIsLive] = useState(false);
+      const [lastRefresh, setLastRefresh] = useState(new Date());
+      const [secondsUntilRefresh, setSecondsUntilRefresh] = useState(300);
+      const [isRefreshing, setIsRefreshing] = useState(false);
+      const intervalRef = useRef(null);
+      const countdownRef = useRef(null);
 
-      useEffect(() => {
-        if (SUPABASE_URL && SUPABASE_ANON_KEY) {
-          fetch(`${SUPABASE_URL}/rest/v1/factory_specs?select=*&order=priority`, {
-            headers: {
-              'apikey': SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-            }
-          })
-          .then(r => r.json())
-          .then(data => {
-            if (Array.isArray(data) && data.length > 0) {
-              setSpecs(data);
-              setIsLive(true);
-            }
-          })
-          .catch(() => {});
-        }
+      const fetchSpecs = useCallback(() => {
+        if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+        setIsRefreshing(true);
+        fetch(`${SUPABASE_URL}/rest/v1/factory_specs?select=*&order=priority`, {
+          headers: {
+            'apikey': SUPABASE_ANON_KEY,
+            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+          }
+        })
+        .then(r => r.json())
+        .then(data => {
+          if (Array.isArray(data) && data.length > 0) {
+            setSpecs(data);
+            setIsLive(true);
+          }
+          setLastRefresh(new Date());
+          setSecondsUntilRefresh(300);
+          setIsRefreshing(false);
+        })
+        .catch(() => {
+          setIsRefreshing(false);
+        });
       }, []);
+
+      // Initial fetch + auto-refresh every 5 minutes
+      useEffect(() => {
+        fetchSpecs();
+        intervalRef.current = setInterval(fetchSpecs, REFRESH_INTERVAL_MS);
+        return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+      }, [fetchSpecs]);
+
+      // Countdown timer (updates every second)
+      useEffect(() => {
+        countdownRef.current = setInterval(() => {
+          setSecondsUntilRefresh(prev => prev > 0 ? prev - 1 : 0);
+        }, 1000);
+        return () => { if (countdownRef.current) clearInterval(countdownRef.current); };
+      }, []);
+
+      const handleManualRefresh = useCallback(() => {
+        // Reset the auto-refresh timer when manually refreshing
+        if (intervalRef.current) clearInterval(intervalRef.current);
+        fetchSpecs();
+        intervalRef.current = setInterval(fetchSpecs, REFRESH_INTERVAL_MS);
+      }, [fetchSpecs]);
+
+      const formatCountdown = (secs) => {
+        const m = Math.floor(secs / 60);
+        const s = secs % 60;
+        return `${m}:${s.toString().padStart(2, '0')}`;
+      };
 
       const filtered = useMemo(() => {
         if (productFilter === 'all') return specs;
@@ -288,13 +327,16 @@
           React.createElement('div', null,
             React.createElement('h1', { className: 'text-xl font-bold text-white' }, 'Dark Factory Pipeline'),
             React.createElement('p', { className: 'text-gray-500 text-xs mt-0.5' },
-              (isLive ? '\ud83d\udfe2 Live \u2014 Supabase connected' : '\ud83d\udd34 Offline \u2014 Using seed data') + ' \u00b7 Last refresh: ' + new Date().toLocaleTimeString()
+              (isLive ? '\ud83d\udfe2 Live \u2014 Supabase connected' : '\ud83d\udd34 Offline \u2014 Using seed data') +
+              ' \u00b7 Last refresh: ' + lastRefresh.toLocaleTimeString() +
+              ' \u00b7 Next: ' + formatCountdown(secondsUntilRefresh)
             )
           ),
           React.createElement('button', {
-            onClick: () => window.location.reload(),
-            className: 'px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-xs rounded-lg border border-gray-600 transition'
-          }, 'Refresh')
+            onClick: handleManualRefresh,
+            disabled: isRefreshing,
+            className: `px-3 py-1.5 text-xs rounded-lg border transition ${isRefreshing ? 'bg-gray-800 border-gray-700 text-gray-500 cursor-wait' : 'bg-gray-700 hover:bg-gray-600 text-gray-300 border-gray-600'}`
+          }, isRefreshing ? '\u21bb Refreshing...' : 'Refresh')
         ),
         React.createElement(StatsBar, { specs: filtered }),
         React.createElement(AgentHealth, { specs: specs }),
